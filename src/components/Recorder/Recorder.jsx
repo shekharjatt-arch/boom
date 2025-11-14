@@ -10,6 +10,7 @@ import './Recorder.css';
 const Recorder = () => {
   const navigate = useNavigate();
   const videoRef = useRef(null);
+  const popupWindowRef = useRef(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [stream, setStream] = useState(null);
@@ -30,18 +31,75 @@ const Recorder = () => {
     let interval;
     if (isRecording && !isPaused) {
       interval = setInterval(() => {
-        setDuration(recordingService.getRecordingDuration());
-        setFileSize(recordingService.getCurrentSize());
+        const currentDuration = recordingService.getRecordingDuration();
+        const currentSize = recordingService.getCurrentSize();
+        setDuration(currentDuration);
+        setFileSize(currentSize);
+        
+        // Send state updates to popup window
+        if (popupWindowRef.current && !popupWindowRef.current.closed) {
+          popupWindowRef.current.postMessage({
+            type: 'RECORDING_STATE',
+            isPaused: false,
+            duration: currentDuration,
+            isRecording: true
+          }, '*');
+        }
       }, 100);
+    } else if (isRecording && isPaused) {
+      // Send paused state to popup
+      if (popupWindowRef.current && !popupWindowRef.current.closed) {
+        popupWindowRef.current.postMessage({
+          type: 'RECORDING_STATE',
+          isPaused: true,
+          duration: duration,
+          isRecording: true
+        }, '*');
+      }
     }
     return () => clearInterval(interval);
-  }, [isRecording, isPaused]);
+  }, [isRecording, isPaused, duration]);
 
   useEffect(() => {
     if (stream && videoRef.current) {
       videoRef.current.srcObject = stream;
     }
   }, [stream]);
+
+  // Listen for messages from popup window
+  useEffect(() => {
+    const handleMessage = (event) => {
+      if (event.data.type === 'POPUP_READY') {
+        // Popup is ready, send initial state
+        if (popupWindowRef.current && !popupWindowRef.current.closed) {
+          popupWindowRef.current.postMessage({
+            type: 'RECORDING_STATE',
+            isPaused: isPaused,
+            duration: duration,
+            isRecording: isRecording
+          }, '*');
+        }
+      } else if (event.data.type === 'PAUSE_RECORDING') {
+        handlePauseRecording();
+      } else if (event.data.type === 'RESUME_RECORDING') {
+        handleResumeRecording();
+      } else if (event.data.type === 'STOP_RECORDING') {
+        handleStopRecording();
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [isPaused, duration, isRecording]);
+
+  // Cleanup popup on unmount
+  useEffect(() => {
+    return () => {
+      if (popupWindowRef.current && !popupWindowRef.current.closed) {
+        popupWindowRef.current.close();
+      }
+    };
+  }, []);
 
   const startCountdown = async () => {
     setCountdown(3);
@@ -50,6 +108,27 @@ const Recorder = () => {
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
     setCountdown(0);
+  };
+
+  const openFloatingControls = () => {
+    // Open a small popup window for controls
+    const width = 200;
+    const height = 250;
+    const left = window.screen.width - width - 20;
+    const top = 20;
+    
+    const popup = window.open(
+      '/floating-controls.html',
+      'RecordingControls',
+      `width=${width},height=${height},left=${left},top=${top},resizable=no,scrollbars=no,status=no,location=no,toolbar=no,menubar=no`
+    );
+    
+    if (popup) {
+      popupWindowRef.current = popup;
+      
+      // Keep popup on top (some browsers support this)
+      popup.focus();
+    }
   };
 
   const handleStartRecording = async () => {
@@ -62,6 +141,9 @@ const Recorder = () => {
       setIsPaused(false);
       setDuration(0);
       setFileSize(0);
+      
+      // Open floating controls popup
+      openFloatingControls();
     } catch (error) {
       console.error('Error starting recording:', error);
       alert('Failed to start recording. Please check permissions and try again.');
@@ -95,6 +177,21 @@ const Recorder = () => {
 
       const savedVideo = await storageService.saveVideo(videoData);
       
+      // Close popup window
+      if (popupWindowRef.current && !popupWindowRef.current.closed) {
+        popupWindowRef.current.postMessage({
+          type: 'RECORDING_STATE',
+          isPaused: false,
+          duration: 0,
+          isRecording: false
+        }, '*');
+        setTimeout(() => {
+          if (popupWindowRef.current && !popupWindowRef.current.closed) {
+            popupWindowRef.current.close();
+          }
+        }, 500);
+      }
+      
       setStream(null);
       setIsRecording(false);
       setIsPaused(false);
@@ -112,6 +209,22 @@ const Recorder = () => {
     if (confirm('Are you sure you want to cancel this recording?')) {
       try {
         await recordingService.stopRecording();
+        
+        // Close popup window
+        if (popupWindowRef.current && !popupWindowRef.current.closed) {
+          popupWindowRef.current.postMessage({
+            type: 'RECORDING_STATE',
+            isPaused: false,
+            duration: 0,
+            isRecording: false
+          }, '*');
+          setTimeout(() => {
+            if (popupWindowRef.current && !popupWindowRef.current.closed) {
+              popupWindowRef.current.close();
+            }
+          }, 500);
+        }
+        
         setStream(null);
         setIsRecording(false);
         setIsPaused(false);
